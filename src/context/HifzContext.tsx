@@ -1512,12 +1512,22 @@ export const HifzProvider: React.FC<{ children: React.ReactNode }> = ({
         return Array.from(map.values()).sort((a, b) => a.lessonOrder - b.lessonOrder);
       });
       setPdfVocabCards((prev) => {
+        const normKey = (doc: string, plain: string, voweled: string) =>
+          `${doc}:${(plain || voweled)
+            .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()}`;
         const existingKeys = new Set(
-          prev.map((v) => `${v.docId}:${v.arabicPlain}`)
+          prev.map((v) => normKey(v.docId, v.arabicPlain, v.arabicVoweled))
         );
-        const filteredNew = newVocab.filter(
-          (v) => !existingKeys.has(`${v.docId}:${v.arabicPlain}`)
-        );
+        const filteredNew: PdfVocabCard[] = [];
+        for (const v of newVocab) {
+          const key = normKey(v.docId, v.arabicPlain, v.arabicVoweled);
+          if (!key.endsWith(':') && !existingKeys.has(key)) {
+            existingKeys.add(key);
+            filteredNew.push(v);
+          }
+        }
         return [...filteredNew, ...prev];
       });
       addLog(

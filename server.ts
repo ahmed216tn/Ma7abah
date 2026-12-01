@@ -19,11 +19,14 @@ import {
 } from './src/db/repository.ts';
 import {
   analyzePdfPagesWithGemini,
+  chatWithPdfsWithGemini,
   extractKnowledgeFromPdfWithGemini,
   GeminiConfigError,
   generateExercisesWithGemini,
   transcribeQuranAudioWithGemini,
   type KnowledgeDomainServer,
+  type PdfChatHistoryItem,
+  type PdfChatSourcePage,
   type PdfPageInput,
 } from './src/server/gemini.ts';
 
@@ -251,6 +254,70 @@ app.post('/api/pdf/analyze', async (req, res) => {
         error instanceof Error
           ? error.message
           : 'KI-Analyse des PDFs ist fehlgeschlagen.',
+    });
+  }
+});
+
+app.post('/api/pdf/chat', async (req, res) => {
+  try {
+    const { question, docTitles, pages, extractedNotes, history } = req.body as {
+      question?: string;
+      docTitles?: string[];
+      pages?: PdfChatSourcePage[];
+      extractedNotes?: string;
+      history?: PdfChatHistoryItem[];
+    };
+
+    const trimmedQuestion = typeof question === 'string' ? question.trim() : '';
+    if (!trimmedQuestion) {
+      res.status(400).json({ error: 'Bitte gib eine Frage ein.' });
+      return;
+    }
+
+    const validPages = Array.isArray(pages)
+      ? pages
+          .filter((p) => p && typeof p.docTitle === 'string' && Number(p.pageNumber) > 0)
+          .slice(0, 24)
+      : [];
+
+    const validNotes = typeof extractedNotes === 'string' ? extractedNotes.trim() : '';
+
+    if (validPages.length === 0 && !validNotes) {
+      res.status(400).json({
+        error: 'Bitte wähle mindestens ein PDF mit lesbarem Inhalt oder Seiten aus.',
+      });
+      return;
+    }
+
+    const validHistory: PdfChatHistoryItem[] = Array.isArray(history)
+      ? history
+          .filter(
+            (m) =>
+              m &&
+              (m.role === 'user' || m.role === 'assistant') &&
+              typeof m.content === 'string' &&
+              m.content.trim().length > 0
+          )
+          .slice(-8)
+      : [];
+
+    const result = await chatWithPdfsWithGemini({
+      question: trimmedQuestion,
+      docTitles: Array.isArray(docTitles) ? docTitles.map(String) : [],
+      pages: validPages,
+      extractedNotes: validNotes,
+      history: validHistory,
+    });
+
+    res.json(result);
+  } catch (error) {
+    console.error('POST /api/pdf/chat error:', error);
+    const status = error instanceof GeminiConfigError ? error.statusCode : 500;
+    res.status(status).json({
+      error:
+        error instanceof Error
+          ? error.message
+          : 'PDF-Chat konnte gerade nicht antworten.',
     });
   }
 });

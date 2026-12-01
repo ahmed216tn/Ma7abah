@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { PdfPageCanvas } from '../components/PdfPageCanvas';
 import { useHifz } from '../context/HifzContext';
 import { ARABIC_LESSONS, ARABIC_VOCAB, STATUS_LABELS } from '../data/staticContent';
@@ -178,6 +178,8 @@ export const ArabicPdfView: React.FC = () => {
   const [sendPageImages, setSendPageImages] = useState(true);
   const [analyzing, setAnalyzing] = useState(false);
   const [analyzeStatus, setAnalyzeStatus] = useState('');
+  const analyzeStopRef = useRef(false);
+  const analyzeAbortRef = useRef<AbortController | null>(null);
 
   /* Manual Lesson form */
   const [manLesTitle, setManLesTitle] = useState('');
@@ -198,6 +200,9 @@ export const ArabicPdfView: React.FC = () => {
 
   /* Flashcard runner */
   const [cardFlipped, setCardFlipped] = useState(false);
+  const [requeueOrder, setRequeueOrder] = useState<Record<string, number>>({});
+  const requeueSeqRef = useRef(0);
+  const [flashcardNotice, setFlashcardNotice] = useState('');
 
   /* Exercises / Quiz runner */
   const [generatingQuiz, setGeneratingQuiz] = useState(false);
@@ -254,12 +259,14 @@ export const ArabicPdfView: React.FC = () => {
 
   const dueCards = useMemo(() => {
     const t = today();
-    return pdfVocabCards.filter((v) => {
-      if (selectedDoc && v.docId !== selectedDoc.id) return false;
-      if (activeLessonFilter !== 'all' && v.lessonId !== activeLessonFilter) return false;
-      return !v.nextDue || v.nextDue <= t;
-    });
-  }, [pdfVocabCards, selectedDoc, activeLessonFilter]);
+    return pdfVocabCards
+      .filter((v) => {
+        if (selectedDoc && v.docId !== selectedDoc.id) return false;
+        if (activeLessonFilter !== 'all' && v.lessonId !== activeLessonFilter) return false;
+        return !v.nextDue || v.nextDue <= t;
+      })
+      .sort((a, b) => (requeueOrder[a.id] ?? 0) - (requeueOrder[b.id] ?? 0));
+  }, [pdfVocabCards, selectedDoc, activeLessonFilter, requeueOrder]);
 
   const filteredExercises = useMemo(() => {
     return pdfExercises.filter((ex) => {
@@ -285,131 +292,286 @@ export const ArabicPdfView: React.FC = () => {
       setUploadTitle('');
       setCourseField({ docId: doc.id, page: 1, mode: 'img' });
       setAnalyzeFrom('1');
-      setAnalyzeTo(String(Math.min(5, doc.pages.length || 1)));
+      setAnalyzeTo(String(Math.max(1, doc.pages.length || doc.pageCount || 1)));
     }
   };
 
-  const handleAiAnalyze = async () => {
+  const handleStopAnalyze = () => {
+    analyzeStopRef.current = true;
+    analyzeAbortRef.current?.abort();
+  };
+
+  const handleAiAnalyze = async (overrideFrom?: number, overrideTo?: number) => {
     if (!selectedDoc) {
       setBanner('Bitte lade zuerst ein arabisches PDF-Lehrbuch hoch.');
       return;
     }
-    const from = Math.max(1, Math.min(totalPages, Number(analyzeFrom) || 1));
-    const to = Math.max(from, Math.min(totalPages, Number(analyzeTo) || from));
-    if (to - from + 1 > 10) {
-      setBanner('Bitte maximal 10 Seiten pro KI-Analyse-Durchlauf auswählen.');
-      return;
+    const from = Math.max(
+      1,
+      Math.min(totalPages, overrideFrom ?? (Number(analyzeFrom) || 1))
+    );
+    const to = Math.max(
+      from,
+      Math.min(totalPages, overrideTo ?? (Number(analyzeTo) || from))
+    );
+
+    /* Process 1 page at a time when sending page images/OCR or dense text so every request stays fast & complete */
+    const chunks: number[][] = [];
+    let cursor = from;
+    while (cursor <= to) {
+      const curText = (selectedDoc.pages?.find((x) => x.p === cursor)?.text || '').trim();
+      const nextText =
+        cursor + 1 <= to
+          ? (selectedDoc.pages?.find((x) => x.p === cursor + 1)?.text || '').trim()
+          : '';
+      const needsSinglePage =
+        sendPageImages ||
+        curText.replace(/\s/g, '').length < 40 ||
+        nextText.replace(/\s/g, '').length < 40 ||
+        curText.length >= 900 ||
+        nextText.length >= 900 ||
+        curText.split(/\n/).length >= 22;
+      if (needsSinglePage || cursor === to) {
+        chunks.push([cursor]);
+        cursor += 1;
+      } else {
+        chunks.push([cursor, cursor + 1]);
+        cursor += 2;
+      }
     }
 
+    analyzeStopRef.current = false;
     setAnalyzing(true);
-    setAnalyzeStatus(`Bereite Seiten ${from}–${to} für die KI-Analyse vor …`);
+    setAnalyzeStatus(
+      `Starte vollständige Vokabel-Extraktion für Seiten ${from}–${to} (${chunks.length} Schritte) …`
+    );
+
+    const t = today();
+    let totalNewVocab = 0;
+    let totalNewLessons = 0;
+    let nextOrder = pdfLessons.filter((l) => l.docId === selectedDoc.id).length;
+    const lessonIdByNormTitle = new Map<string, PdfLesson>();
+    pdfLessons
+      .filter((l) => l.docId === selectedDoc.id)
+      .forEach((l) => {
+        lessonIdByNormTitle.set(l.title.trim().toLowerCase(), l);
+      });
 
     try {
-      const payloadPages: Array<{
-        pageNumber: number;
-        text?: string;
-        imageBase64?: string;
-        mimeType?: string;
-      }> = [];
-
-      for (let p = from; p <= to; p++) {
-        const textObj = selectedDoc.pages?.find((x) => x.p === p);
-        const pageText = (textObj?.text || '').trim();
-        let imageBase64: string | undefined;
-
-        if (sendPageImages || pageText.replace(/\s/g, '').length < 40) {
-          setAnalyzeStatus(`Rendere Seite ${p} von ${to} für OCR & Layout-Analyse …`);
-          const img = await renderPdfPageToJpegBase64(selectedDoc.id, p);
-          if (img) imageBase64 = img;
+      for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
+        if (analyzeStopRef.current) break;
+        if (cIdx > 0) {
+          await new Promise((r) => setTimeout(r, 350));
         }
 
-        payloadPages.push({
-          pageNumber: p,
-          text: pageText,
-          imageBase64,
-          mimeType: imageBase64 ? 'image/jpeg' : undefined,
-        });
-      }
+        const batchPages = chunks[cIdx];
+        const bFrom = batchPages[0];
+        const bTo = batchPages[batchPages.length - 1];
+        const rangeLabel = bFrom === bTo ? `Seite ${bFrom}` : `Seiten ${bFrom}–${bTo}`;
 
-      setAnalyzeStatus(
-        'Gemini KI liest Vokabeln, Übersetzungen, Beispielsätze & Lektionen aus …'
-      );
-      const res = await fetch('/api/pdf/analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          bookTitle: selectedDoc.title,
-          pages: payloadPages,
-        }),
-      });
+        const payloadPages: Array<{
+          pageNumber: number;
+          text?: string;
+          imageBase64?: string;
+          mimeType?: string;
+        }> = [];
 
-      const rawText = await res.text();
-      let data: AnalyzeApiResponse = {};
-      try {
-        data = rawText ? (JSON.parse(rawText) as AnalyzeApiResponse) : {};
-      } catch {
-        data = {};
-      }
-      if (!res.ok || data.error) {
-        throw new Error(data.error || `KI-Analyse fehlgeschlagen (${res.status}).`);
-      }
+        for (const p of batchPages) {
+          if (analyzeStopRef.current) break;
+          const textObj = selectedDoc.pages?.find((x) => x.p === p);
+          const pageText = (textObj?.text || '').trim();
+          let imageBase64: string | undefined;
 
-      const t = today();
-      const baseOrder = pdfLessons.filter((l) => l.docId === selectedDoc.id).length;
-      const newLessons: PdfLesson[] = [];
-      const newVocab: PdfVocabCard[] = [];
+          if (sendPageImages || pageText.replace(/\s/g, '').length < 40) {
+            setAnalyzeStatus(
+              `Schritt ${cIdx + 1}/${chunks.length} (${rangeLabel}): Rendere Seite ${p} für OCR … (bisher ${totalNewVocab} Vokabeln)`
+            );
+            const img = await renderPdfPageToJpegBase64(selectedDoc.id, p);
+            if (img) imageBase64 = img;
+          }
 
-      (data.lessons || []).forEach((les, lIdx) => {
-        const lid = `les_${Date.now()}_${lIdx}`;
-        newLessons.push({
-          id: lid,
-          docId: selectedDoc.id,
-          title: les.title || `Lektion ${baseOrder + lIdx + 1}`,
-          lessonOrder: baseOrder + lIdx + 1,
-          fromPage: les.fromPage || from,
-          toPage: les.toPage || to,
-          status: 'o',
-          summary: les.summary || '',
-          grammarNotes: les.grammarNotes || '',
-        });
+          payloadPages.push({
+            pageNumber: p,
+            text: pageText,
+            imageBase64,
+            mimeType: imageBase64 ? 'image/jpeg' : undefined,
+          });
+        }
 
-        (les.vocab || []).forEach((v, vIdx) => {
-          const voweled = (v.arabicVoweled || v.arabicPlain || '').trim();
-          if (!voweled) return;
-          newVocab.push({
-            id: `voc_${Date.now()}_${lIdx}_${vIdx}`,
-            docId: selectedDoc.id,
-            lessonId: lid,
-            arabicVoweled: voweled,
-            arabicPlain: (v.arabicPlain || stripHar(voweled)).trim(),
-            transliteration: v.transliteration || '',
-            translation: v.translation || '',
-            partOfSpeech: v.partOfSpeech || '',
-            exampleAr: v.exampleAr || '',
-            exampleDe: v.exampleDe || '',
-            pageNumber: v.pageNumber || from,
-            box: 1,
-            intervalDays: 1,
-            nextDue: t,
-            reps: 0,
-            lapses: 0,
-            sourceType: v.translationOrigin === 'book' ? 'book' : 'ai',
+        if (analyzeStopRef.current) break;
+
+        let data: AnalyzeApiResponse = {};
+        let lastErrMsg = '';
+        const maxRetries = 3;
+
+        for (let attempt = 1; attempt <= maxRetries; attempt++) {
+          if (analyzeStopRef.current) break;
+          setAnalyzeStatus(
+            `Schritt ${cIdx + 1}/${chunks.length} (${rangeLabel}): KI liest alle Vokabeln aus${attempt > 1 ? ` (Versuch ${attempt}/${maxRetries})` : ''} … (bisher ${totalNewVocab} Vokabeln)`
+          );
+
+          const controller = new AbortController();
+          analyzeAbortRef.current = controller;
+
+          try {
+            const res = await fetch('/api/pdf/analyze', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: controller.signal,
+              body: JSON.stringify({
+                bookTitle: selectedDoc.title,
+                pages: payloadPages,
+              }),
+            });
+
+            const rawText = await res.text();
+            data = {};
+            try {
+              data = rawText ? (JSON.parse(rawText) as AnalyzeApiResponse) : {};
+            } catch {
+              data = {};
+            }
+
+            if (res.ok && !data.error) {
+              lastErrMsg = '';
+              break;
+            }
+
+            lastErrMsg =
+              data.error || `KI-Analyse bei ${rangeLabel} fehlgeschlagen (${res.status}).`;
+            const retryable = res.status === 503 || res.status === 429 || res.status >= 500;
+            if (!retryable || attempt === maxRetries) {
+              setAnalyzeFrom(String(bFrom));
+              setAnalyzeTo(String(to));
+              throw new Error(lastErrMsg);
+            }
+          } catch (fetchErr) {
+            if (
+              analyzeStopRef.current ||
+              (fetchErr instanceof Error && fetchErr.name === 'AbortError')
+            ) {
+              throw fetchErr;
+            }
+            if (lastErrMsg && attempt === maxRetries) {
+              throw fetchErr;
+            }
+            if (attempt === maxRetries) {
+              setAnalyzeFrom(String(bFrom));
+              setAnalyzeTo(String(to));
+              throw fetchErr;
+            }
+          }
+
+          const waitSec = attempt === 1 ? 3 : 6;
+          setAnalyzeStatus(
+            `Schritt ${cIdx + 1}/${chunks.length} (${rangeLabel}): Server kurz ausgelastet – neuer Versuch in ${waitSec} Sek. …`
+          );
+          await new Promise((r) => setTimeout(r, waitSec * 1000));
+        }
+
+        if (analyzeStopRef.current) break;
+
+        const batchLessons: PdfLesson[] = [];
+        const batchVocab: PdfVocabCard[] = [];
+        const stamp = `${Date.now()}_${cIdx}`;
+
+        (data.lessons || []).forEach((les, lIdx) => {
+          const cleanTitle = (les.title || `Seiten ${bFrom}–${bTo}`).trim();
+          const normTitle = cleanTitle.toLowerCase();
+          const existingLes = lessonIdByNormTitle.get(normTitle);
+
+          let lid: string;
+          if (existingLes) {
+            lid = existingLes.id;
+            const updated: PdfLesson = {
+              ...existingLes,
+              fromPage: Math.min(existingLes.fromPage, les.fromPage || bFrom),
+              toPage: Math.max(existingLes.toPage, les.toPage || bTo),
+              summary: existingLes.summary || les.summary || '',
+              grammarNotes: existingLes.grammarNotes || les.grammarNotes || '',
+            };
+            lessonIdByNormTitle.set(normTitle, updated);
+            batchLessons.push(updated);
+          } else {
+            nextOrder += 1;
+            totalNewLessons += 1;
+            lid = `les_${stamp}_${lIdx}`;
+            const created: PdfLesson = {
+              id: lid,
+              docId: selectedDoc.id,
+              title: cleanTitle,
+              lessonOrder: nextOrder,
+              fromPage: les.fromPage || bFrom,
+              toPage: les.toPage || bTo,
+              status: 'o',
+              summary: les.summary || '',
+              grammarNotes: les.grammarNotes || '',
+            };
+            lessonIdByNormTitle.set(normTitle, created);
+            batchLessons.push(created);
+          }
+
+          (les.vocab || []).forEach((v, vIdx) => {
+            const voweled = (v.arabicVoweled || v.arabicPlain || '').trim();
+            if (!voweled) return;
+            batchVocab.push({
+              id: `voc_${stamp}_${lIdx}_${vIdx}`,
+              docId: selectedDoc.id,
+              lessonId: lid,
+              arabicVoweled: voweled,
+              arabicPlain: (v.arabicPlain || stripHar(voweled)).trim(),
+              transliteration: v.transliteration || '',
+              translation: v.translation || '',
+              partOfSpeech: v.partOfSpeech || '',
+              exampleAr: v.exampleAr || '',
+              exampleDe: v.exampleDe || '',
+              pageNumber: v.pageNumber || bFrom,
+              box: 1,
+              intervalDays: 1,
+              nextDue: t,
+              reps: 0,
+              lapses: 0,
+              sourceType: v.translationOrigin === 'book' ? 'book' : 'ai',
+            });
           });
         });
-      });
 
-      saveAiPdfAnalysis(selectedDoc.id, data.bookSummary || '', newLessons, newVocab);
-      setAnalyzeStatus(
-        `Fertig: ${newLessons.length} Lektionen und ${newVocab.length} Vokabelkarten automatisch erstellt.`
-      );
-      setBanner(
-        `KI-Analyse abgeschlossen: ${newLessons.length} Lektionen, ${newVocab.length} Vokabeln & Flashcards gespeichert.`
-      );
+        totalNewVocab += batchVocab.length;
+        saveAiPdfAnalysis(selectedDoc.id, data.bookSummary || '', batchLessons, batchVocab);
+        setAnalyzeStatus(
+          `Paket ${cIdx + 1}/${chunks.length} fertig (${rangeLabel}: +${batchVocab.length} · Gesamt: ${totalNewVocab} Vokabeln)`
+        );
+      }
+
+      if (analyzeStopRef.current) {
+        const msg = `Analyse gestoppt: ${totalNewVocab} Vokabeln aus den bisherigen Seiten wurden gespeichert.`;
+        setAnalyzeStatus(msg);
+        setBanner(msg);
+      } else {
+        const msg = `Fertig (Seiten ${from}–${to}): ${totalNewVocab} Vokabeln und ${totalNewLessons} neue Lektionen gespeichert.`;
+        setAnalyzeStatus(msg);
+        setBanner(msg);
+        if (to < totalPages) {
+          setAnalyzeFrom(String(to + 1));
+          setAnalyzeTo(String(Math.min(totalPages, to + 10)));
+        }
+      }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unbekannter Fehler bei der KI-Analyse.';
-      setAnalyzeStatus(`Fehler: ${msg}`);
-      setBanner(msg);
+      if (analyzeStopRef.current || (err instanceof Error && err.name === 'AbortError')) {
+        const msg = `Analyse gestoppt: ${totalNewVocab} bereits erkannte Vokabeln wurden gespeichert.`;
+        setAnalyzeStatus(msg);
+        setBanner(msg);
+      } else {
+        const msg = err instanceof Error ? err.message : 'Unbekannter Fehler bei der KI-Analyse.';
+        setAnalyzeStatus(
+          totalNewVocab > 0
+            ? `${msg} (${totalNewVocab} bisherige Vokabeln sind gespeichert – einfach erneut starten zum Fortsetzen.)`
+            : `Fehler: ${msg}`
+        );
+        setBanner(msg);
+      }
     } finally {
+      analyzeAbortRef.current = null;
       setAnalyzing(false);
     }
   };
@@ -737,9 +899,9 @@ export const ArabicPdfView: React.FC = () => {
                   <span>Funktioniert für Text- & Scan-PDFs</span>
                 </div>
                 <div className="mu" style={{ marginBottom: 8 }}>
-                  Wähle einen Seitenbereich aus deinem Buch. Die KI liest arabische Vokabeln
-                  (mit & ohne Ḥarakāt), Übersetzungen, Beispielsätze und sortiert alles automatisch
-                  in Lektionen und Flashcards.
+                  Wähle beliebige Seiten oder das gesamte PDF. Die KI arbeitet automatisch in
+                  kleinen 1–2-Seiten-Paketen, damit wirklich <b>alle</b> Vokabeln jeder Seite
+                  vollständig erkannt und fortlaufend gespeichert werden.
                 </div>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                   <span>Von Seite</span>
@@ -761,21 +923,44 @@ export const ArabicPdfView: React.FC = () => {
                     onChange={(e) => setAnalyzeTo(e.target.value)}
                   />
                   <button
+                    type="button"
                     className="hifz-btn sm"
+                    disabled={analyzing}
                     onClick={() => {
                       setAnalyzeFrom(String(curPage));
                       setAnalyzeTo(String(Math.min(totalPages, curPage + 2)));
                     }}
                   >
-                    Ab aktueller Seite ({curPage})
+                    Ab Seite {curPage}
                   </button>
                   <button
+                    type="button"
+                    className="hifz-btn sm"
+                    disabled={analyzing}
+                    onClick={() => {
+                      setAnalyzeFrom('1');
+                      setAnalyzeTo(String(totalPages));
+                    }}
+                  >
+                    Alle Seiten (1–{totalPages})
+                  </button>
+                  <button
+                    type="button"
                     className="hifz-btn pri"
                     disabled={analyzing}
-                    onClick={handleAiAnalyze}
+                    onClick={() => handleAiAnalyze()}
                   >
                     {analyzing ? 'KI analysiert…' : 'Seiten mit KI analysieren'}
                   </button>
+                  {analyzing && (
+                    <button
+                      type="button"
+                      className="hifz-btn sm er-btn"
+                      onClick={handleStopAnalyze}
+                    >
+                      Abbrechen
+                    </button>
+                  )}
                 </div>
                 <label
                   style={{
@@ -1024,6 +1209,22 @@ export const ArabicPdfView: React.FC = () => {
             <span>Heute fällig: {dueCards.length}</span>
           </div>
 
+          {flashcardNotice && (
+            <div
+              className="mu"
+              style={{
+                marginBottom: 8,
+                padding: '6px 10px',
+                borderRadius: 8,
+                background: 'color-mix(in srgb, var(--ac) 8%, var(--card))',
+                border: '1px solid var(--bd)',
+                fontSize: 13,
+              }}
+            >
+              {flashcardNotice}
+            </div>
+          )}
+
           {!currentFlashcard ? (
             <div className="mu" style={{ padding: '16px 0' }}>
               Alle fälligen Flashcards für diese Auswahl sind erledigt. Analysiere weitere
@@ -1048,7 +1249,10 @@ export const ArabicPdfView: React.FC = () => {
                   border: '1px solid var(--bd)',
                   cursor: 'pointer',
                 }}
-                onClick={() => setCardFlipped((f) => !f)}
+                onClick={() => {
+                  setCardFlipped((f) => !f);
+                  if (flashcardNotice) setFlashcardNotice('');
+                }}
               >
                 {noHarakat
                   ? currentFlashcard.arabicPlain || stripHar(currentFlashcard.arabicVoweled)
@@ -1059,7 +1263,10 @@ export const ArabicPdfView: React.FC = () => {
                 <div style={{ marginTop: 12 }}>
                   <button
                     className="hifz-btn pri"
-                    onClick={() => setCardFlipped(true)}
+                    onClick={() => {
+                      setCardFlipped(true);
+                      if (flashcardNotice) setFlashcardNotice('');
+                    }}
                   >
                     Antwort & Beispielsatz zeigen
                   </button>
@@ -1099,8 +1306,19 @@ export const ArabicPdfView: React.FC = () => {
                     <button
                       className="hifz-btn sw-solid"
                       onClick={() => {
-                        reviewVocabCard(currentFlashcard.id, false);
+                        const cardId = currentFlashcard.id;
+                        const label = currentFlashcard.arabicVoweled;
+                        const hasMore = dueCards.length > 1;
+                        reviewVocabCard(cardId, false);
+                        requeueSeqRef.current += 1;
+                        const nextSeq = requeueSeqRef.current;
+                        setRequeueOrder((prev) => ({ ...prev, [cardId]: nextSeq }));
                         setCardFlipped(false);
+                        setFlashcardNotice(
+                          hasMore
+                            ? `„${label}“ bleibt in Box 1 und kommt am Ende dieser Runde erneut.`
+                            : `Letzte fällige Karte: „${label}“ bleibt in Box 1 zur direkten Wiederholung.`
+                        );
                       }}
                     >
                       Nicht gewusst (Box 1)
@@ -1110,6 +1328,7 @@ export const ArabicPdfView: React.FC = () => {
                       onClick={() => {
                         reviewVocabCard(currentFlashcard.id, true);
                         setCardFlipped(false);
+                        setFlashcardNotice('');
                       }}
                     >
                       Gewusst (Box {Math.min(6, currentFlashcard.box + 1)})

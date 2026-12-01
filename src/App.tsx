@@ -9,6 +9,7 @@ import {
   FileText,
   Home,
   Library,
+  MessageSquareText,
   Mic,
   Moon,
   MoreHorizontal,
@@ -41,6 +42,7 @@ import {
 } from './views/KnowledgeViews';
 import { LibraryView } from './views/LibraryView';
 import { MushafView } from './views/MushafView';
+import { PdfChatView } from './views/PdfChatView';
 import { PlanView } from './views/PlanView';
 import { SettingsView } from './views/SettingsView';
 import { TafsirView } from './views/TafsirView';
@@ -72,6 +74,7 @@ const NAV_GROUPS: NavGroup[] = [
     title: 'Sprache & Wissen',
     items: [
       { id: 'a', label: 'Arabisch & PDF', shortLabel: 'Arabisch', icon: FileText },
+      { id: 'chat', label: 'PDF-Chat', icon: MessageSquareText },
       { id: 't', label: 'Tafsīr', icon: BookMarked },
       { id: 'j', label: 'Tajwīd', icon: Volume2 },
       { id: 'd', label: 'Hadith', icon: ScrollText },
@@ -270,6 +273,7 @@ const AppShell: React.FC = () => {
               {view === 'q' && <AbfrageView />}
               {view === 'p' && <FortschrittView />}
               {view === 'a' && <ArabicPdfView />}
+              {view === 'chat' && <PdfChatView />}
               {view === 't' && <TafsirView />}
               {view === 'j' && <TajwidView />}
               {view === 'd' && <HadithView />}

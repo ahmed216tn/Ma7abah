@@ -184,6 +184,19 @@ export const LibraryView: React.FC = () => {
               >
                 In Arabisch KI-Lernen öffnen
               </button>
+              <button
+                className="hifz-btn sm"
+                onClick={() => {
+                  try {
+                    sessionStorage.setItem('mahabba_pdf_chat_focus_doc', activeDoc.id);
+                  } catch {
+                    /* ignore */
+                  }
+                  setView('chat');
+                }}
+              >
+                Im PDF-Chat fragen
+              </button>
               <button className="hifz-btn sm" onClick={() => setOpenDocId('')}>
                 Schließen
               </button>
@@ -285,6 +298,19 @@ export const LibraryView: React.FC = () => {
                   }}
                 >
                   In Arabisch KI-Lernen öffnen
+                </button>
+                <button
+                  className="hifz-btn sm"
+                  onClick={() => {
+                    try {
+                      sessionStorage.setItem('mahabba_pdf_chat_focus_doc', d.id);
+                    } catch {
+                      /* ignore */
+                    }
+                    setView('chat');
+                  }}
+                >
+                  Im PDF-Chat fragen
                 </button>
                 <button
                   className="hifz-btn sm er-btn"

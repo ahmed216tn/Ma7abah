@@ -39,6 +39,19 @@ export function getGeminiClient(): GoogleGenAI {
 }
 
 const FREE_MODELS = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'] as const;
+let preferredFreeModelIdx = 0;
+let preferredModelSetAt = 0;
+
+function getOrderedFreeModels(): Array<(typeof FREE_MODELS)[number]> {
+  /* Reset sticky preference after 3 minutes so primary model is tried again */
+  if (Date.now() - preferredModelSetAt > 3 * 60 * 1000) {
+    preferredFreeModelIdx = 0;
+  }
+  return [
+    ...FREE_MODELS.slice(preferredFreeModelIdx),
+    ...FREE_MODELS.slice(0, preferredFreeModelIdx),
+  ];
+}
 
 function isTransientHighDemand(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
@@ -87,15 +100,78 @@ function parseGeminiJson<T>(rawText: string | undefined, fallback: T): T {
   }
 }
 
+/**
+ * Salvages complete vocab objects from a truncated lessons JSON response
+ * if an extraordinarily dense page hits the model's output token limit.
+ */
+function salvageTruncatedLessons(rawText: string | undefined): ExtractedLessonResult | null {
+  const cleaned = (rawText || '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!cleaned.includes('"vocab"')) return null;
+
+  const vocabMatches = cleaned.match(
+    /\{\s*"arabicVoweled"\s*:\s*"(?:\\.|[^"\\])*"[\s\S]*?"translationOrigin"\s*:\s*"(?:\\.|[^"\\])*"\s*\}/g
+  );
+  if (!vocabMatches || !vocabMatches.length) return null;
+
+  const recovered: ExtractedLessonResult['lessons'][number]['vocab'] = [];
+  for (const chunk of vocabMatches) {
+    try {
+      const obj = JSON.parse(chunk);
+      if (obj && (obj.arabicVoweled || obj.arabicPlain)) {
+        recovered.push(obj);
+      }
+    } catch {
+      /* skip malformed partial object */
+    }
+  }
+  if (!recovered.length) return null;
+
+  const titleMatch = cleaned.match(/"title"\s*:\s*"((?:\\.|[^"\\])*)"/);
+  const fromMatch = cleaned.match(/"fromPage"\s*:\s*(\d+)/);
+  const toMatch = cleaned.match(/"toPage"\s*:\s*(\d+)/);
+  const summaryMatch = cleaned.match(/"bookSummary"\s*:\s*"((?:\\.|[^"\\])*)"/);
+  const pageNums = recovered.map((v) => Number(v.pageNumber) || 1);
+
+  return {
+    bookSummary: summaryMatch ? summaryMatch[1] : '',
+    lessons: [
+      {
+        title: titleMatch ? titleMatch[1] : 'Extrahierte Vokabeln',
+        fromPage: fromMatch ? Number(fromMatch[1]) : Math.min(...pageNums),
+        toPage: toMatch ? Number(toMatch[1]) : Math.max(...pageNums),
+        summary: '',
+        grammarNotes: '',
+        vocab: recovered,
+      },
+    ],
+  };
+}
+
 async function callWithFallback<T>(
   fn: (model: (typeof FREE_MODELS)[number]) => Promise<T>,
-  timeoutMs = 28000
+  timeoutMs = 26000
 ): Promise<T> {
+  const models = getOrderedFreeModels();
   let lastError: unknown;
-  for (const model of FREE_MODELS) {
-    for (let attempt = 0; attempt < 2; attempt++) {
+
+  /* 2 rounds: each round tries every free model once before waiting, so a busy model fails over immediately */
+  for (let round = 0; round < 2; round++) {
+    if (round > 0) {
+      await sleep(1800);
+    }
+    for (const model of models) {
       try {
-        return await withTimeout(fn(model), timeoutMs, model);
+        const result = await withTimeout(fn(model), timeoutMs, model);
+        const idx = FREE_MODELS.indexOf(model);
+        if (idx >= 0) {
+          preferredFreeModelIdx = idx;
+          preferredModelSetAt = Date.now();
+        }
+        return result;
       } catch (err) {
         lastError = err;
         const msg = err instanceof Error ? err.message : String(err);
@@ -105,15 +181,13 @@ async function callWithFallback<T>(
           msg.includes('400') ||
           msg.includes('INVALID_ARGUMENT');
         if (switchImmediately) {
-          console.warn(`[gemini] ${model} rejected request, trying fallback model.`);
-          break;
+          console.warn(`[gemini] ${model} rejected request, switching model.`);
+          continue;
         }
         if (!isTransientHighDemand(err)) {
           throw mapGeminiError(err);
         }
-        if (attempt === 0) {
-          await sleep(800);
-        }
+        console.warn(`[gemini] ${model} round ${round + 1} busy/timeout, failing over immediately.`);
       }
     }
   }
@@ -199,27 +273,31 @@ export async function analyzePdfPagesWithGemini(
 
   parts.push({
     text:
-      `Du bist ein präziser Arabisch-Didaktik- und OCR-Experte für arabische Lehrbücher (wie „Al-ʿArabiyya bayna yadayk“).\n` +
+      `Du bist ein extrem gründlicher Arabisch-Didaktik- und OCR-Experte für arabische Lehrbücher, Vokabellisten und Glossare (wie „Al-ʿArabiyya bayna yadayk“).\n` +
       `Buchtitel: "${bookTitle}".\n` +
-      `Analysiere die folgenden PDF-Seiten (Text und/oder Seitenbilder) vollständig und extrahiere:\n` +
-      `1. Lektionen / Einheiten (Titel, Startseite, Endseite, kurze Zusammenfassung auf Deutsch, Grammatikhinweise).\n` +
-      `2. Alle wichtigen arabischen Vokabeln pro Lektion:\n` +
+      `WICHTIGSTE REGEL (VOLLSTÄNDIGKEIT):\n` +
+      `- Extrahiere JEDES EINZELNE arabische Vokabelwort, jeden Ausdruck, jedes Verb, jedes Nomen, jedes Adjektiv, jede Partikel und JEDEN Eintrag aus Tabellen, Spalten, Listen, Kästchen und Dialogen auf ALLEN gezeigten Seiten!\n` +
+      `- Lasse KEINE Vokabeln aus, kürze NICHT ab und beschränke dich NICHT auf eine Auswahl — lies jede Spalte (rechts nach links und links nach rechts) und jede Zeile von oben bis unten vollständig aus.\n` +
+      `- Falls auf einer Seite 40, 60 oder mehr Vokabeln stehen, gib ALLE 40, 60 oder mehr Vokabeln vollständig zurück!\n\n` +
+      `Struktur:\n` +
+      `1. Lektionen / Einheiten (Titel, Startseite, Endseite, kurze deutsche Zusammenfassung, kurze Grammatikhinweise).\n` +
+      `2. JEDE arabische Vokabel auf den Seiten:\n` +
       `   - arabicVoweled: vollständige arabische Schreibung MIT Ḥarakāt (Vokalzeichen).\n` +
       `   - arabicPlain: identisches Wort OHNE Ḥarakāt.\n` +
       `   - transliteration: klare wissenschaftliche Umschrift.\n` +
-      `   - translation: deutsche Bedeutung (übernimm vorhandene Übersetzungen aus dem Buch; falls das Buch rein arabisch ist, übersetze präzise ins Deutsche).\n` +
+      `   - translation: präzise deutsche Bedeutung (übernimm vorhandene Übersetzungen aus dem Buch; falls das Buch rein arabisch oder englisch ist, übersetze präzise ins Deutsche).\n` +
       `   - translationOrigin: "book" wenn direkt im Buch enthalten, sonst "generated".\n` +
       `   - partOfSpeech: z. B. "Nomen", "Verb", "Adjektiv", "Ausdruck", "Partikel".\n` +
-      `   - exampleAr: echter Beispielsatz oder Dialogsatz aus dem Buch (mit Ḥarakāt), wenn vorhanden; sonst passender kurzer Satz aus dem Lektionskontext.\n` +
-      `   - exampleDe: deutsche Übersetzung des Beispielsatzes.\n` +
+      `   - exampleAr: kurzer Beispielsatz aus dem Buch (mit Ḥarakāt), falls vorhanden; sonst sehr kurzer Beispielsatz (3–6 Wörter) oder leerer String bei reinen Vokabellisten.\n` +
+      `   - exampleDe: kurze deutsche Übersetzung von exampleAr (oder leerer String, falls exampleAr leer ist).\n` +
       `   - pageNumber: genaue Seitenzahl aus dem PDF.\n` +
-      `Erfinde keine falschen Seitenzahlen und lasse keine wichtigen Vokabeln der gezeigten Seiten aus. Entferne Duplikate innerhalb derselben Lektion.`,
+      `Erfinde keine falschen Seitenzahlen und entferne nur echte 1:1-Duplikate.`,
   });
 
   for (const page of pages) {
-    const textPreview = (page.text || '').trim().slice(0, 6000);
+    const textPreview = (page.text || '').trim().slice(0, 24000);
     parts.push({
-      text: `--- SEITE ${page.pageNumber} ---\n${textPreview || '[Kein extrahierter Text – bitte Seitenbild vollständig auslesen]'}`,
+      text: `--- SEITE ${page.pageNumber} ---\n${textPreview || '[Kein extrahierter Text – bitte Seitenbild zeilenweise und spaltenweise vollständig auslesen]'}`,
     });
     if (page.imageBase64) {
       parts.push({
@@ -231,75 +309,82 @@ export async function analyzePdfPagesWithGemini(
     }
   }
 
-  const response = await callWithFallback((model) =>
-    ai.models.generateContent({
-      model,
-      contents: { parts },
-      config: {
-        ...(model === 'gemini-4-hydrogen'
-          ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-          : {}),
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            bookSummary: {
-              type: Type.STRING,
-              description: 'Kurze deutsche Zusammenfassung der analysierten Seiten.',
-            },
-            lessons: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  title: { type: Type.STRING },
-                  fromPage: { type: Type.INTEGER },
-                  toPage: { type: Type.INTEGER },
-                  summary: { type: Type.STRING },
-                  grammarNotes: { type: Type.STRING },
-                  vocab: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        arabicVoweled: { type: Type.STRING },
-                        arabicPlain: { type: Type.STRING },
-                        transliteration: { type: Type.STRING },
-                        translation: { type: Type.STRING },
-                        partOfSpeech: { type: Type.STRING },
-                        exampleAr: { type: Type.STRING },
-                        exampleDe: { type: Type.STRING },
-                        pageNumber: { type: Type.INTEGER },
-                        translationOrigin: { type: Type.STRING },
+  const response = await callWithFallback(
+    (model) =>
+      ai.models.generateContent({
+        model,
+        contents: { parts },
+        config: {
+          ...(model === 'gemini-4-hydrogen'
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
+          maxOutputTokens: 16384,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              bookSummary: {
+                type: Type.STRING,
+                description: 'Kurze deutsche Zusammenfassung der analysierten Seiten.',
+              },
+              lessons: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING },
+                    fromPage: { type: Type.INTEGER },
+                    toPage: { type: Type.INTEGER },
+                    summary: { type: Type.STRING },
+                    grammarNotes: { type: Type.STRING },
+                    vocab: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          arabicVoweled: { type: Type.STRING },
+                          arabicPlain: { type: Type.STRING },
+                          transliteration: { type: Type.STRING },
+                          translation: { type: Type.STRING },
+                          partOfSpeech: { type: Type.STRING },
+                          exampleAr: { type: Type.STRING },
+                          exampleDe: { type: Type.STRING },
+                          pageNumber: { type: Type.INTEGER },
+                          translationOrigin: { type: Type.STRING },
+                        },
+                        required: [
+                          'arabicVoweled',
+                          'arabicPlain',
+                          'transliteration',
+                          'translation',
+                          'partOfSpeech',
+                          'exampleAr',
+                          'exampleDe',
+                          'pageNumber',
+                          'translationOrigin',
+                        ],
                       },
-                      required: [
-                        'arabicVoweled',
-                        'arabicPlain',
-                        'transliteration',
-                        'translation',
-                        'partOfSpeech',
-                        'exampleAr',
-                        'exampleDe',
-                        'pageNumber',
-                        'translationOrigin',
-                      ],
                     },
                   },
+                  required: ['title', 'fromPage', 'toPage', 'summary', 'grammarNotes', 'vocab'],
                 },
-                required: ['title', 'fromPage', 'toPage', 'summary', 'grammarNotes', 'vocab'],
               },
             },
+            required: ['bookSummary', 'lessons'],
           },
-          required: ['bookSummary', 'lessons'],
         },
-      },
-    })
+      }),
+    32000
   );
 
-  const parsed = parseGeminiJson<ExtractedLessonResult>(response.text, {
+  let parsed = parseGeminiJson<ExtractedLessonResult>(response.text, {
     bookSummary: '',
     lessons: [],
   });
+  if (!parsed.lessons.length) {
+    const salvaged = salvageTruncatedLessons(response.text);
+    if (salvaged) parsed = salvaged;
+  }
   return {
     bookSummary: parsed.bookSummary || '',
     lessons: Array.isArray(parsed.lessons) ? parsed.lessons : [],
@@ -599,5 +684,178 @@ export async function extractKnowledgeFromPdfWithGemini(
     entries: Array.isArray(parsed.entries) ? parsed.entries : [],
   };
 }
+
+export interface PdfChatSourcePage {
+  docTitle: string;
+  pageNumber: number;
+  text: string;
+  imageBase64?: string;
+  mimeType?: string;
+}
+
+export interface PdfChatHistoryItem {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface PdfChatSourceCitation {
+  docTitle: string;
+  pageNumber: number;
+}
+
+export interface PdfChatResult {
+  answer: string;
+  grounded: boolean;
+  sources: PdfChatSourceCitation[];
+}
+
+export async function chatWithPdfsWithGemini(params: {
+  question: string;
+  docTitles: string[];
+  pages: PdfChatSourcePage[];
+  extractedNotes?: string;
+  history?: PdfChatHistoryItem[];
+}): Promise<PdfChatResult> {
+  const ai = getGeminiClient();
+  const { question, docTitles, pages, extractedNotes, history = [] } = params;
+
+  const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+
+  const inventory = docTitles.length
+    ? `Ausgewählte PDF-Dokumente des Nutzers: ${docTitles.map((t) => `"${t}"`).join(', ')}.`
+    : 'Keine PDF-Dokumente angegeben.';
+
+  parts.push({
+    text:
+      `${inventory}\n` +
+      `Unten folgen die relevanten Auszüge und ggf. gescannte Seitenbilder aus den PDFs des Nutzers.`,
+  });
+
+  if (extractedNotes && extractedNotes.trim()) {
+    parts.push({
+      text: `--- BEREITS EXTRAHIERTE LEKTIONEN & VOKABELN AUS DIESEN PDFS ---\n${extractedNotes.trim().slice(0, 6000)}`,
+    });
+  }
+
+  let imageCount = 0;
+  for (const page of pages.slice(0, 24)) {
+    const cleanText = (page.text || '').trim().slice(0, 4000);
+    parts.push({
+      text:
+        `=== QUELLE: "${page.docTitle}" | SEITE ${page.pageNumber} ===\n` +
+        (cleanText || '[Bild-/Scanseite – Inhalt bitte direkt aus dem angehängten Seitenbild ablesen]'),
+    });
+    if (page.imageBase64 && imageCount < 4) {
+      imageCount += 1;
+      parts.push({
+        inlineData: {
+          mimeType: page.mimeType || 'image/jpeg',
+          data: page.imageBase64,
+        },
+      });
+    }
+  }
+
+  const recentHistory = history.slice(-8);
+  if (recentHistory.length > 0) {
+    const formattedHistory = recentHistory
+      .map((m) => `${m.role === 'user' ? 'Nutzer' : 'Assistent'}: ${m.content.slice(0, 1200)}`)
+      .join('\n\n');
+    parts.push({
+      text: `--- BISHERIGER CHATVERLAUF ---\n${formattedHistory}`,
+    });
+  }
+
+  parts.push({
+    text: `--- AKTUELLE FRAGE DES NUTZERS ---\n${question.trim()}`,
+  });
+
+  const systemInstruction =
+    'You are a precise, helpful study assistant that answers questions STRICTLY based on the PDF documents provided by the user.\n' +
+    'CORE RULES:\n' +
+    '1. Ground every factual claim strictly in the provided PDF excerpts, scanned page images, or extracted PDF notes. Do NOT invent or bring in external information that is not in the provided PDFs.\n' +
+    '2. Reply in the EXACT same language as the user\'s question (e.g. English if asked in English, German if asked in German, Arabic if asked in Arabic).\n' +
+    '3. Cite exact sources inline using the book title and page number, e.g. [Book Title, p. 12] or [Buchtitel, S. 12], and list every cited document & page in the `sources` array.\n' +
+    '4. If the provided PDF pages do not contain enough information to answer the question, set `grounded` to false and honestly state that this was not found in the provided PDFs (and optionally suggest specifying a page number or uploading the relevant PDF).\n' +
+    '5. When quoting Arabic text from the PDFs, preserve the Arabic script accurately (including harakat/vowels if shown).\n' +
+    '6. Keep answers clear, structured, and easy to read with short paragraphs or bullet points when helpful.';
+
+  const response = await callWithFallback(
+    (model) =>
+      ai.models.generateContent({
+        model,
+        contents: { parts },
+        config: {
+          systemInstruction,
+          ...(model === 'gemini-4-hydrogen'
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              answer: {
+                type: Type.STRING,
+                description:
+                  'Clear, well-structured answer in the user language based strictly on the provided PDFs, with inline citations like [Title, p. X].',
+              },
+              grounded: {
+                type: Type.BOOLEAN,
+                description:
+                  'True if the provided PDFs contained the information needed to answer; false if not found in the PDFs.',
+              },
+              sources: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    docTitle: { type: Type.STRING },
+                    pageNumber: { type: Type.INTEGER },
+                  },
+                  required: ['docTitle', 'pageNumber'],
+                },
+                description: 'List of exact PDF titles and page numbers cited in the answer.',
+              },
+            },
+            required: ['answer', 'grounded', 'sources'],
+          },
+        },
+      }),
+    32000
+  );
+
+  const rawText = (response.text || '').trim();
+  const parsed = parseGeminiJson<{
+    answer?: string;
+    grounded?: boolean;
+    sources?: Array<{ docTitle?: string; pageNumber?: number }>;
+  }>(rawText, {});
+
+  if (parsed.answer && typeof parsed.answer === 'string') {
+    const dedupedSources: PdfChatSourceCitation[] = [];
+    const seen = new Set<string>();
+    for (const src of Array.isArray(parsed.sources) ? parsed.sources : []) {
+      const docTitle = String(src?.docTitle || '').trim();
+      const pageNumber = Number(src?.pageNumber) || 0;
+      if (!docTitle || pageNumber <= 0) continue;
+      const key = `${docTitle.toLowerCase()}#${pageNumber}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      dedupedSources.push({ docTitle, pageNumber });
+    }
+    return {
+      answer: parsed.answer.trim(),
+      grounded: parsed.grounded !== false,
+      sources: dedupedSources,
+    };
+  }
+
+  return {
+    answer: rawText || 'Ich konnte aus den ausgewählten PDF-Seiten keine Antwort erzeugen.',
+    grounded: true,
+    sources: [],
+  };
+}
+
 
 

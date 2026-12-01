@@ -142,7 +142,7 @@ export async function renderPdfPageToCanvas(
 export async function renderPdfPageToJpegBase64(
   docId: string,
   pageNumber: number,
-  maxWidth = 1150
+  maxWidth = 1280
 ): Promise<string | null> {
   const pdf = await getPdfDocument(docId);
   if (!pdf) return null;
@@ -150,7 +150,7 @@ export async function renderPdfPageToJpegBase64(
   const clamped = Math.max(1, Math.min(pdf.numPages, pageNumber));
   const page = await pdf.getPage(clamped);
   const baseVp = page.getViewport({ scale: 1 });
-  const scale = Math.min(1.6, maxWidth / baseVp.width);
+  const scale = Math.min(1.8, maxWidth / baseVp.width);
   const vp = page.getViewport({ scale });
 
   const canvas = document.createElement('canvas');
@@ -163,7 +163,7 @@ export async function renderPdfPageToJpegBase64(
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   await page.render({ canvasContext: ctx, viewport: vp, canvas }).promise;
 
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
   page.cleanup();
   return dataUrl.split(',')[1] || null;
 }

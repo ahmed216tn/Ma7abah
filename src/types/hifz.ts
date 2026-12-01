@@ -10,6 +10,7 @@ export type ViewId =
   | 'j'
   | 'd'
   | 'a'
+  | 'chat'
   | 'pr'
   | 'si'
   | 'sa'
