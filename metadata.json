@@ -1,0 +1,10 @@
+{
+  "name": "Hifz – Digitaler Mushaf & Lernplattform",
+  "description": "Modulare Quran-, Hifz- und Arabisch-Lernplattform mit 604-Seiten-Mushaf, KI-PDF-Lernen, Spaced Repetition und Cloud-SQL-Synchronisierung.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
