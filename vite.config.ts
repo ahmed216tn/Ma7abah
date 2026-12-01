@@ -89,6 +89,7 @@ export default defineConfig({
   },
   server: {
     hmr: false,
+    ws: false,
   },
   build: {
     outDir: 'dist',
