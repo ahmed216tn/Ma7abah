@@ -1,6 +1,7 @@
 import dotenv from 'dotenv';
 import express from 'express';
 import cors from 'cors';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
@@ -425,11 +426,38 @@ app.post('/api/recitation/sessions', requireAuth, async (req: AuthRequest, res) 
   }
 });
 
+const DEV_SW_CLEANUP_SCRIPT = `
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    try {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+      await self.registration.unregister();
+      const clients = await self.clients.matchAll({ type: 'window' });
+      clients.forEach((c) => {
+        if ('navigate' in c) c.navigate(c.url);
+      });
+    } catch {}
+  })());
+});
+`;
+
 async function startServer() {
+  const distDir = path.resolve(__dirname, 'dist');
   const isProd =
-    process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE);
+    process.env.NODE_ENV === 'production' ||
+    (process.env.NODE_ENV !== 'development' &&
+      fs.existsSync(path.join(distDir, 'index.html')));
 
   if (!isProd) {
+    /* Self-unregister any stale SWs from earlier dev/prod previews */
+    app.get(['/sw.js', '/dev-sw.js'], (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.send(DEV_SW_CLEANUP_SCRIPT);
+    });
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -437,19 +465,34 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders(res, filePath) {
+          if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          }
+        },
+      })
+    );
     app.use((req, res, next) => {
-      if (req.method !== 'GET' || req.path.startsWith('/api/')) {
+      if (
+        req.method !== 'GET' ||
+        req.path.startsWith('/api/') ||
+        req.path.startsWith('/assets/') ||
+        path.extname(req.path) !== ''
+      ) {
         next();
         return;
       }
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Mahabba server listening on http://0.0.0.0:${PORT}`);
+    console.log(
+      `Mahabba server (${isProd ? 'production' : 'development'}) listening on http://0.0.0.0:${PORT}`
+    );
   });
 }
 

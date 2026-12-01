@@ -9,10 +9,10 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
+      injectManifest: undefined,
       devOptions: {
         enabled: false,
       },
-      includeAssets: ['icon.svg', 'apple-touch-icon.png', 'quran-mushaf.json'],
       manifest: {
         id: '/',
         name: 'محبة – Digitaler Mushaf & Lernplattform',
