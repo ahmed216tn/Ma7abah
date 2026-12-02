@@ -4,6 +4,7 @@ import {
   BookMarked,
   BookOpen,
   Calendar,
+  CalendarDays,
   Clock,
   Compass,
   FileText,
@@ -23,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { AudioPlayerBar } from './components/AudioPlayerBar';
+import { LaunchSplash } from './components/LaunchSplash';
 import { MahabbaBrand } from './components/MahabbaBrand';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -37,14 +39,15 @@ import {
   HadithView,
   ProphetsView,
   SahabaView,
-  SiraView,
   TajwidView,
 } from './views/KnowledgeViews';
 import { LibraryView } from './views/LibraryView';
 import { MushafView } from './views/MushafView';
 import { PdfChatView } from './views/PdfChatView';
 import { PlanView } from './views/PlanView';
+import { PrayerCalendarView } from './views/PrayerCalendarView';
 import { SettingsView } from './views/SettingsView';
+import { SiraStudioView } from './views/SiraStudioView';
 import { TafsirView } from './views/TafsirView';
 
 interface NavItem {
@@ -67,6 +70,7 @@ const NAV_GROUPS: NavGroup[] = [
       { id: 'm', label: 'Mushaf', icon: BookOpen },
       { id: 'w', label: 'Plan', icon: Calendar },
       { id: 'q', label: 'Abfrage', icon: Mic },
+      { id: 'pt', label: 'Gebet & Hijri', icon: CalendarDays },
       { id: 'p', label: 'Fortschritt', icon: BarChart3 },
     ],
   },
@@ -147,6 +151,7 @@ const AppShell: React.FC = () => {
 
   return (
     <div className="hifz-shell">
+      <LaunchSplash loading={loadingQuran} />
       {/* Desktop Left Sidebar Rail */}
       <aside className="hifz-sidebar" aria-label="Hauptnavigation">
         <button
@@ -271,6 +276,7 @@ const AppShell: React.FC = () => {
               {view === 'm' && <MushafView />}
               {view === 'w' && <PlanView />}
               {view === 'q' && <AbfrageView />}
+              {view === 'pt' && <PrayerCalendarView />}
               {view === 'p' && <FortschrittView />}
               {view === 'a' && <ArabicPdfView />}
               {view === 'chat' && <PdfChatView />}
@@ -278,7 +284,7 @@ const AppShell: React.FC = () => {
               {view === 'j' && <TajwidView />}
               {view === 'd' && <HadithView />}
               {view === 'pr' && <ProphetsView />}
-              {view === 'si' && <SiraView />}
+              {view === 'si' && <SiraStudioView />}
               {view === 'sa' && <SahabaView />}
               {view === 'ad' && <AdhkarView />}
               {view === 'li' && <LibraryView />}

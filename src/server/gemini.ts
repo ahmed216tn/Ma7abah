@@ -857,5 +857,171 @@ export async function chatWithPdfsWithGemini(params: {
   };
 }
 
+export interface ExtractedSiraStudioEvent {
+  title: string;
+  stage: string;
+  yearLabel: string;
+  place: string;
+  summary: string;
+  lifeLesson: string;
+  people: string[];
+  quranRef: string;
+  arabicQuote: string;
+  pageFrom: number;
+  pageTo: number;
+}
+
+export interface ExtractedSiraStudioQuiz {
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+  pageNumber: number;
+}
+
+export interface ExtractedSiraStudioResult {
+  chapterSummary: string;
+  events: ExtractedSiraStudioEvent[];
+  quiz: ExtractedSiraStudioQuiz[];
+}
+
+export async function extractSiraStudioWithGemini(
+  bookTitle: string,
+  bookAuthor: string,
+  pages: PdfPageInput[]
+): Promise<ExtractedSiraStudioResult> {
+  const ai = getGeminiClient();
+  const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+
+  parts.push({
+    text:
+      `Du bist ein erfahrener Sīra-Lehrer und Lern-Designer. Verwandle die folgenden Seiten aus einem Sīra-PDF in ein interaktives, tiefgehendes Lern-Erlebnis (viel nützlicher als bloßes PDF-Lesen).\n` +
+      `Buchtitel: "${bookTitle}" · Autor: "${bookAuthor || 'Nicht angegeben'}".\n\n` +
+      `AUFGABEN:\n` +
+      `1. Extrahiere alle historischen Ereignisse / Stationen aus den gezeigten Seiten als strukturierte \`events\`:\n` +
+      `   - title: prägnanter deutscher Titel des Ereignisses.\n` +
+      `   - stage: ordne es EXAKT einer dieser 10 Lebensphasen zu: "1. Vor der Geburt", "2. Geburt und Kindheit", "3. Jugend", "4. Beginn der Offenbarung", "5. Die mekkanische Periode", "6. Die Auswanderung, Hijra", "7. Die medinensische Periode", "8. Wichtige Ereignisse und Feldzüge", "9. Die letzten Lebensjahre", "10. Der Tod des Propheten ﷺ".\n` +
+      `   - yearLabel: historische Zeitangabe laut PDF (z. B. "ca. 610 n. Chr.", "1 n. H. (622 n. Chr.)", "2 n. H.") oder "Laut Kontext".\n` +
+      `   - place: genauer Schauplatz (z. B. "Mekka", "Höhle Ḥirāʾ", "Ṭāʾif", "Medina", "Badr", "Uḥud").\n` +
+      `   - summary: klare, lebendige Zusammenfassung des Geschehens auf Deutsch (2–4 Sätze, leicht merkbar, streng quellengetreu aus dem PDF).\n` +
+      `   - lifeLesson: eine konkrete, inspirierende Lebenslehre (ʿIbra) für den heutigen Alltag, abgeleitet aus genau diesem Ereignis (1–2 Sätze).\n` +
+      `   - people: Liste aller wichtigen beteiligten Personen (z. B. ["Prophet Muḥammad ﷺ", "Abū Bakr aṣ-Ṣiddīq", "Khadīja bint Khuwaylid"]).\n` +
+      `   - quranRef: falls ein Qurʾān-Vers im PDF erwähnt oder direkt verbunden ist, gib ihn im Format "Sura:Aya" an (z. B. "9:40" oder "96:1"), sonst "".\n` +
+      `   - arabicQuote: kurzes arabisches Zitat/Schlüsselbegriff falls im PDF vorhanden, sonst "".\n` +
+      `   - pageFrom / pageTo: EXAKTE Seitenzahlen aus den unten genannten Seiten.\n` +
+      `2. Erstelle 2–5 gezielte Verständnis- & Chronologie-Quizfragen (\`quiz\`) direkt aus dem Inhalt dieser PDF-Seiten:\n` +
+      `   - Jede Frage hat genau 4 plausible deutsche Antwortmöglichkeiten (\`options\`), \`correctIndex\` (0–3), eine kurze Begründung (\`explanation\`) und die exakte \`pageNumber\`.\n` +
+      `WICHTIG: Arbeite streng quellengetreu anhand der Seiten (inkl. gescannter Seitenbilder). Wenn die Seiten nur Titelblatt/Inhaltsverzeichnis enthalten, gib leere Arrays zurück.`,
+  });
+
+  for (const page of pages) {
+    const textPreview = (page.text || '').trim().slice(0, 6500);
+    parts.push({
+      text: `--- SEITE ${page.pageNumber} ---\n${textPreview || '[Scan/Bildseite – bitte Seitenbild vollständig auslesen]'}`,
+    });
+    if (page.imageBase64) {
+      parts.push({
+        inlineData: {
+          mimeType: page.mimeType || 'image/jpeg',
+          data: page.imageBase64,
+        },
+      });
+    }
+  }
+
+  const response = await callWithFallback(
+    (model) =>
+      ai.models.generateContent({
+        model,
+        contents: { parts },
+        config: {
+          ...(model === 'gemini-4-hydrogen'
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              chapterSummary: {
+                type: Type.STRING,
+                description: 'Kurze deutsche Gesamtübersicht der verarbeiteten Sīra-Seiten.',
+              },
+              events: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING },
+                    stage: { type: Type.STRING },
+                    yearLabel: { type: Type.STRING },
+                    place: { type: Type.STRING },
+                    summary: { type: Type.STRING },
+                    lifeLesson: { type: Type.STRING },
+                    people: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    quranRef: { type: Type.STRING },
+                    arabicQuote: { type: Type.STRING },
+                    pageFrom: { type: Type.INTEGER },
+                    pageTo: { type: Type.INTEGER },
+                  },
+                  required: [
+                    'title',
+                    'stage',
+                    'yearLabel',
+                    'place',
+                    'summary',
+                    'lifeLesson',
+                    'people',
+                    'quranRef',
+                    'arabicQuote',
+                    'pageFrom',
+                    'pageTo',
+                  ],
+                },
+              },
+              quiz: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    question: { type: Type.STRING },
+                    options: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    correctIndex: { type: Type.INTEGER },
+                    explanation: { type: Type.STRING },
+                    pageNumber: { type: Type.INTEGER },
+                  },
+                  required: ['question', 'options', 'correctIndex', 'explanation', 'pageNumber'],
+                },
+              },
+            },
+            required: ['chapterSummary', 'events', 'quiz'],
+          },
+        },
+      }),
+    35000
+  );
+
+  const parsed = parseGeminiJson<Partial<ExtractedSiraStudioResult>>(response.text, {});
+  return {
+    chapterSummary: String(parsed.chapterSummary || '').trim(),
+    events: Array.isArray(parsed.events) ? parsed.events : [],
+    quiz: Array.isArray(parsed.quiz)
+      ? parsed.quiz.filter(
+          (q) =>
+            q &&
+            typeof q.question === 'string' &&
+            Array.isArray(q.options) &&
+            q.options.length >= 2
+        )
+      : [],
+  };
+}
+
+
 
 

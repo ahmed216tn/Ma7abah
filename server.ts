@@ -21,6 +21,7 @@ import {
   analyzePdfPagesWithGemini,
   chatWithPdfsWithGemini,
   extractKnowledgeFromPdfWithGemini,
+  extractSiraStudioWithGemini,
   GeminiConfigError,
   generateExercisesWithGemini,
   transcribeQuranAudioWithGemini,
@@ -64,6 +65,191 @@ app.use(
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
+});
+
+app.get('/.well-known/web-app-origin-association', (req, res) => {
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  const origin = host ? `${proto}://${host}` : 'https://ais-pre-xagi5ch72wx67g4ya4arhm-886157984096.europe-west2.run.app';
+  res.type('application/json').json({
+    web_apps: [
+      {
+        web_app_identity: `${origin}/`,
+        scope: '/',
+      },
+    ],
+  });
+});
+
+/* Cached Vienna Prayer Times & Hijri Calendar Proxy (AlAdhan API) */
+const viennaPrayerCache = new Map<string, { data: unknown; ts: number }>();
+const PRAYER_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+function sanitizeTimeStr(raw: unknown): string {
+  const s = String(raw || '').trim();
+  const match = s.match(/(\d{1,2}:\d{2})/);
+  return match ? match[1] : s;
+}
+
+app.get('/api/prayer-times/vienna', async (req, res) => {
+  try {
+    const rawMethod = Number(req.query.method);
+    const method = [1, 2, 3, 4, 5, 13].includes(rawMethod) ? rawMethod : 13;
+    const school = Number(req.query.school) === 1 ? 1 : 0;
+    const rawDate = String(req.query.date || '').trim();
+    const dateParam = /^\d{2}-\d{2}-\d{4}$/.test(rawDate) ? rawDate : '';
+
+    const cacheKey = `day:${dateParam || 'today'}:${method}:${school}`;
+    const cached = viennaPrayerCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < PRAYER_CACHE_TTL_MS) {
+      res.json(cached.data);
+      return;
+    }
+
+    const baseUrl = dateParam
+      ? `https://api.aladhan.com/v1/timingsByCity/${dateParam}`
+      : 'https://api.aladhan.com/v1/timingsByCity';
+    const url = `${baseUrl}?city=Vienna&country=Austria&method=${method}&school=${school}&timezonestring=Europe/Vienna`;
+    const upstream = await fetch(url, {
+      headers: { Accept: 'application/json' },
+    });
+    if (!upstream.ok) {
+      res.status(502).json({ error: 'Gebetszeiten für Wien konnten gerade nicht geladen werden.' });
+      return;
+    }
+    const json = (await upstream.json()) as {
+      data?: {
+        timings?: Record<string, string>;
+        date?: {
+          gregorian?: { date?: string; day?: string; month?: { number?: number }; year?: string };
+          hijri?: {
+            date?: string;
+            day?: string;
+            month?: { number?: number; en?: string; ar?: string; days?: number };
+            year?: string;
+            holidays?: string[];
+          };
+        };
+      };
+    };
+
+    const t = json?.data?.timings || {};
+    const h = json?.data?.date?.hijri;
+    const g = json?.data?.date?.gregorian;
+    const payload = {
+      city: 'Wien',
+      country: 'Österreich',
+      timezone: 'Europe/Vienna',
+      method,
+      school,
+      timings: {
+        Fajr: sanitizeTimeStr(t.Fajr),
+        Sunrise: sanitizeTimeStr(t.Sunrise),
+        Dhuhr: sanitizeTimeStr(t.Dhuhr),
+        Asr: sanitizeTimeStr(t.Asr),
+        Maghrib: sanitizeTimeStr(t.Maghrib),
+        Isha: sanitizeTimeStr(t.Isha),
+        Imsak: sanitizeTimeStr(t.Imsak),
+        Midnight: sanitizeTimeStr(t.Midnight),
+        Lastthird: sanitizeTimeStr(t.Lastthird),
+      },
+      gregorianDate: g?.date || dateParam,
+      hijri: h
+        ? {
+            day: Number(h.day) || 1,
+            month: Number(h.month?.number) || 1,
+            monthEn: h.month?.en || '',
+            monthAr: h.month?.ar || '',
+            year: Number(h.year) || 1448,
+            monthDays: Number(h.month?.days) || 30,
+            holidays: Array.isArray(h.holidays) ? h.holidays : [],
+          }
+        : null,
+    };
+
+    viennaPrayerCache.set(cacheKey, { data: payload, ts: Date.now() });
+    res.json(payload);
+  } catch (error) {
+    console.error('GET /api/prayer-times/vienna error:', error);
+    res.status(502).json({ error: 'Gebetszeiten für Wien sind vorübergehend nicht erreichbar.' });
+  }
+});
+
+app.get('/api/prayer-times/vienna/calendar', async (req, res) => {
+  try {
+    const now = new Date();
+    const rawYear = Number(req.query.year);
+    const rawMonth = Number(req.query.month);
+    const year = rawYear >= 2020 && rawYear <= 2035 ? rawYear : now.getFullYear();
+    const month = rawMonth >= 1 && rawMonth <= 12 ? rawMonth : now.getMonth() + 1;
+    const rawMethod = Number(req.query.method);
+    const method = [1, 2, 3, 4, 5, 13].includes(rawMethod) ? rawMethod : 13;
+    const school = Number(req.query.school) === 1 ? 1 : 0;
+
+    const cacheKey = `cal:${year}-${month}:${method}:${school}`;
+    const cached = viennaPrayerCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < PRAYER_CACHE_TTL_MS) {
+      res.json(cached.data);
+      return;
+    }
+
+    const url = `https://api.aladhan.com/v1/calendarByCity/${year}/${month}?city=Vienna&country=Austria&method=${method}&school=${school}&timezonestring=Europe/Vienna`;
+    const upstream = await fetch(url, {
+      headers: { Accept: 'application/json' },
+    });
+    if (!upstream.ok) {
+      res.status(502).json({ error: 'Monatskalender für Wien konnte nicht geladen werden.' });
+      return;
+    }
+    const json = (await upstream.json()) as {
+      data?: Array<{
+        timings?: Record<string, string>;
+        date?: {
+          gregorian?: { date?: string; day?: string; month?: { number?: number }; year?: string };
+          hijri?: {
+            day?: string;
+            month?: { number?: number; en?: string; ar?: string; days?: number };
+            year?: string;
+            holidays?: string[];
+          };
+        };
+      }>;
+    };
+
+    const days = (Array.isArray(json?.data) ? json.data : []).map((entry) => {
+      const t = entry.timings || {};
+      const g = entry.date?.gregorian;
+      const h = entry.date?.hijri;
+      return {
+        gregorianDay: Number(g?.day) || 1,
+        gregorianMonth: Number(g?.month?.number) || month,
+        gregorianYear: Number(g?.year) || year,
+        hijriDay: Number(h?.day) || 1,
+        hijriMonth: Number(h?.month?.number) || 1,
+        hijriMonthAr: h?.month?.ar || '',
+        hijriYear: Number(h?.year) || 1448,
+        holidays: Array.isArray(h?.holidays) ? h.holidays : [],
+        timings: {
+          Fajr: sanitizeTimeStr(t.Fajr),
+          Sunrise: sanitizeTimeStr(t.Sunrise),
+          Dhuhr: sanitizeTimeStr(t.Dhuhr),
+          Asr: sanitizeTimeStr(t.Asr),
+          Maghrib: sanitizeTimeStr(t.Maghrib),
+          Isha: sanitizeTimeStr(t.Isha),
+          Imsak: sanitizeTimeStr(t.Imsak),
+          Midnight: sanitizeTimeStr(t.Midnight),
+          Lastthird: sanitizeTimeStr(t.Lastthird),
+        },
+      };
+    });
+
+    const payload = { year, month, method, school, days };
+    viennaPrayerCache.set(cacheKey, { data: payload, ts: Date.now() });
+    res.json(payload);
+  } catch (error) {
+    console.error('GET /api/prayer-times/vienna/calendar error:', error);
+    res.status(502).json({ error: 'Monatskalender ist vorübergehend nicht erreichbar.' });
+  }
 });
 
 /* Server-side cache for Quran.com v4 German translation & word-by-word data */
@@ -412,6 +598,44 @@ app.post('/api/pdf/knowledge', async (req, res) => {
         error instanceof Error
           ? error.message
           : 'PDF-Wissenserkennung ist fehlgeschlagen.',
+    });
+  }
+});
+
+app.post('/api/pdf/sira-studio', async (req, res) => {
+  try {
+    const { bookTitle, bookAuthor, pages } = req.body as {
+      bookTitle?: string;
+      bookAuthor?: string;
+      pages?: PdfPageInput[];
+    };
+
+    if (!Array.isArray(pages) || pages.length === 0) {
+      res.status(400).json({ error: 'Bitte mindestens eine Sīra-PDF-Seite übergeben.' });
+      return;
+    }
+
+    if (pages.length > 8) {
+      res.status(400).json({
+        error: 'Bitte maximal 8 Seiten pro Sīra-Studio-Paket senden.',
+      });
+      return;
+    }
+
+    const result = await extractSiraStudioWithGemini(
+      (bookTitle || 'Sīra-Buch').trim(),
+      (bookAuthor || 'Nicht angegeben').trim(),
+      pages
+    );
+    res.json(result);
+  } catch (error) {
+    console.error('POST /api/pdf/sira-studio error:', error);
+    const status = error instanceof GeminiConfigError ? error.statusCode : 500;
+    res.status(status).json({
+      error:
+        error instanceof Error
+          ? error.message
+          : 'Sīra-Studio-Analyse ist fehlgeschlagen.',
     });
   }
 });

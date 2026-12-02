@@ -244,7 +244,18 @@ export const HifzProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const [quran, setQuran] = useState<QuranIndex | null>(null);
   const [loadingQuran, setLoadingQuran] = useState(true);
-  const [view, setViewState] = useState<ViewId>('h');
+  const [view, setViewState] = useState<ViewId>(() => {
+    if (typeof window !== 'undefined') {
+      const param = new URLSearchParams(window.location.search).get('view');
+      const allowed: ViewId[] = [
+        'h', 'm', 'w', 'q', 'p', 'pt', 't', 'j', 'd', 'a', 'chat', 'pr', 'si', 'sa', 'ad', 'li', 's',
+      ];
+      if (param && allowed.includes(param as ViewId)) {
+        return param as ViewId;
+      }
+    }
+    return 'h';
+  });
   const [curPage, setCurPage] = useState(1);
   const [abfragePage, setAbfragePage] = useState(1);
   const [selectedAya, setSelectedAya] = useState(0);

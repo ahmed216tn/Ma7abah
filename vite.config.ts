@@ -10,47 +10,13 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       injectManifest: undefined,
+      manifest: false,
       devOptions: {
         enabled: false,
       },
-      manifest: {
-        id: '/',
-        name: 'محبة – Digitaler Mushaf & Lernplattform',
-        short_name: 'محبة',
-        description:
-          'Kostenlose Quran-, Hifz-, Arabisch- und Islamwissen-Plattform mit 604-Seiten-Mushaf, KI-PDF-Lernen und Rezitationskontrolle – offline nutzbar auf Android, iOS & PC.',
-        theme_color: '#1f6f5c',
-        background_color: '#faf8f3',
-        display: 'standalone',
-        orientation: 'portrait-primary',
-        scope: '/',
-        start_url: '/',
-        lang: 'de',
-        categories: ['education', 'books'],
-        icons: [
-          {
-            src: 'pwa-192x192.png',
-            sizes: '192x192',
-            type: 'image/png',
-            purpose: 'any',
-          },
-          {
-            src: 'pwa-512x512.png',
-            sizes: '512x512',
-            type: 'image/png',
-            purpose: 'any',
-          },
-          {
-            src: 'pwa-maskable-512x512.png',
-            sizes: '512x512',
-            type: 'image/png',
-            purpose: 'maskable',
-          },
-        ],
-      },
       workbox: {
         maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,json}'],
+        globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2,json,webmanifest}'],
         cleanupOutdatedCaches: true,
         navigateFallbackDenylist: [/^\/api\//],
         runtimeCaching: [

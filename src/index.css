@@ -1108,6 +1108,127 @@ body.ap .hifz-sheet {
   }
 }
 
+/* Branded Launch Splash Screen */
+.mahabba-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: var(--bg);
+  color: var(--fg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  cursor: pointer;
+  opacity: 1;
+  transition: opacity 400ms ease, transform 400ms ease;
+}
+
+.mahabba-splash.leaving {
+  opacity: 0;
+  transform: scale(1.02);
+  pointer-events: none;
+}
+
+.mahabba-splash-halo {
+  position: absolute;
+  width: 320px;
+  height: 320px;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--ac) 16%, transparent) 0%,
+    transparent 70%
+  );
+  pointer-events: none;
+}
+
+.mahabba-splash-inner {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  animation: mahabba-splash-rise 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.mahabba-splash-bismillah {
+  font-family: "Amiri Quran", "Amiri", serif;
+  font-size: 16px;
+  color: var(--mu);
+  letter-spacing: 0;
+  margin-bottom: 10px;
+  opacity: 0.9;
+}
+
+.mahabba-splash-emblem {
+  color: var(--ac);
+  animation: mahabba-emblem-in 700ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.mahabba-splash-wordmark {
+  font-family: "Aref Ruqaa", "Amiri", serif;
+  font-size: 58px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--fg);
+  margin-top: 2px;
+}
+
+.mahabba-splash-flourish {
+  color: var(--ac);
+  margin-top: -4px;
+}
+
+.mahabba-splash-bar {
+  margin-top: 22px;
+  width: 112px;
+  height: 3px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--ac) 16%, transparent);
+  overflow: hidden;
+}
+
+.mahabba-splash-bar-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 9999px;
+  background: var(--ac);
+  transform-origin: left center;
+  animation: mahabba-bar-fill 1100ms cubic-bezier(0.35, 0, 0.25, 1) forwards;
+}
+
+@keyframes mahabba-splash-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes mahabba-emblem-in {
+  from {
+    opacity: 0;
+    transform: scale(0.86) rotate(-14deg);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes mahabba-bar-fill {
+  from {
+    transform: scaleX(0.08);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     animation-duration: 0.01ms !important;

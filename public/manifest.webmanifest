@@ -2,15 +2,74 @@
   "id": "/",
   "name": "محبة – Digitaler Mushaf & Lernplattform",
   "short_name": "محبة",
-  "description": "Kostenlose Quran-, Hifz-, Arabisch- und Islamwissen-Plattform mit 604-Seiten-Mushaf, KI-PDF-Lernen und Rezitationskontrolle – offline nutzbar auf Android, iOS & PC.",
-  "theme_color": "#1f6f5c",
-  "background_color": "#faf8f3",
-  "display": "standalone",
-  "orientation": "portrait-primary",
-  "scope": "/",
+  "description": "Kostenlose Quran-, Hifz-, Arabisch- und Islamwissen-Plattform mit 604-Seiten-Mushaf, KI-PDF-Chat, Flashcards und Rezitationskontrolle – offline nutzbar auf Android, iOS & PC.",
   "start_url": "/",
+  "scope": "/",
   "lang": "de",
-  "categories": ["education", "books"],
+  "dir": "auto",
+  "display": "standalone",
+  "display_override": [
+    "window-controls-overlay",
+    "standalone",
+    "minimal-ui"
+  ],
+  "orientation": "any",
+  "theme_color": "#1f6f5c",
+  "background_color": "#f8f7f4",
+  "categories": [
+    "education",
+    "books",
+    "lifestyle"
+  ],
+  "prefer_related_applications": false,
+  "related_applications": [
+    {
+      "platform": "webapp",
+      "url": "https://ais-pre-xagi5ch72wx67g4ya4arhm-886157984096.europe-west2.run.app/manifest.webmanifest"
+    }
+  ],
+  "iarc_rating_id": "e84b072d-71b3-4d3e-86ae-31a8ce4e53b7",
+  "scope_extensions": [
+    {
+      "type": "origin",
+      "origin": "https://ais-pre-xagi5ch72wx67g4ya4arhm-886157984096.europe-west2.run.app"
+    }
+  ],
+  "launch_handler": {
+    "client_mode": [
+      "focus-existing",
+      "auto"
+    ]
+  },
+  "edge_side_panel": {
+    "preferred_width": 420
+  },
+  "widgets": [
+    {
+      "name": "محبة Tagesplan",
+      "short_name": "Tagesplan",
+      "description": "Schnellzugriff auf Mushaf, Hifz-Plan und PDF-Chat",
+      "tag": "mahabba-daily",
+      "ms_ac_template": "/widgets/daily-template.json",
+      "data": "/widgets/daily-data.json",
+      "type": "application/json",
+      "screenshots": [
+        {
+          "src": "/screenshot-mobile.jpg",
+          "sizes": "768x1376",
+          "label": "محبة Tagesplan Widget"
+        }
+      ],
+      "icons": [
+        {
+          "src": "/pwa-192x192.png",
+          "sizes": "192x192"
+        }
+      ],
+      "auth": false,
+      "update": 86400
+    }
+  ],
   "icons": [
     {
       "src": "/pwa-192x192.png",
@@ -30,5 +89,103 @@
       "type": "image/png",
       "purpose": "maskable"
     }
-  ]
+  ],
+  "screenshots": [
+    {
+      "src": "/screenshot-mobile.jpg",
+      "sizes": "768x1376",
+      "type": "image/jpeg",
+      "form_factor": "narrow",
+      "label": "محبة Mushaf & Lernansicht auf dem Smartphone"
+    },
+    {
+      "src": "/screenshot-desktop.jpg",
+      "sizes": "1376x768",
+      "type": "image/jpeg",
+      "form_factor": "wide",
+      "label": "محبة Übersicht mit Mushaf, Vokabeln und PDF-Lernen am Desktop"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Mushaf öffnen",
+      "short_name": "Mushaf",
+      "description": "Direkt zum 604-Seiten-Mushaf springen",
+      "url": "/?view=m",
+      "icons": [
+        {
+          "src": "/pwa-192x192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "PDF-Chat öffnen",
+      "short_name": "PDF-Chat",
+      "description": "KI-Fragen zu deinen eigenen PDFs stellen",
+      "url": "/?view=chat",
+      "icons": [
+        {
+          "src": "/pwa-192x192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Arabisch & Flashcards",
+      "short_name": "Arabisch",
+      "description": "PDF-Vokabeln und Flashcards üben",
+      "url": "/?view=a",
+      "icons": [
+        {
+          "src": "/pwa-192x192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Rezitations-Abfrage",
+      "short_name": "Abfrage",
+      "description": "Hifz-Abfrage starten",
+      "url": "/?view=q",
+      "icons": [
+        {
+          "src": "/pwa-192x192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ],
+  "file_handlers": [
+    {
+      "action": "/?view=li",
+      "accept": {
+        "application/pdf": [
+          ".pdf"
+        ]
+      }
+    }
+  ],
+  "share_target": {
+    "action": "/?view=chat",
+    "method": "GET",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
+  },
+  "protocol_handlers": [
+    {
+      "protocol": "web+mahabba",
+      "url": "/?ref=%s"
+    }
+  ],
+  "note_taking": {
+    "new_note_url": "/?view=chat"
+  }
 }

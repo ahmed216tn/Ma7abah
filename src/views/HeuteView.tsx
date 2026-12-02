@@ -1,4 +1,5 @@
 import React from 'react';
+import { ViennaPrayerStrip } from '../components/ViennaPrayerStrip';
 import { useHifz } from '../context/HifzContext';
 import { NAWAWI_40, STATUS_LABELS, TAJWID_VERSES } from '../data/staticContent';
 import { jz, sura, today } from '../lib/quran';
@@ -49,6 +50,9 @@ export const HeuteView: React.FC = () => {
 
   return (
     <div>
+      {/* Live Vienna Prayer Time, Austria Clock & Hijri Date */}
+      <ViennaPrayerStrip onOpenFull={() => setView('pt')} />
+
       {/* 4 Primary KPIs */}
       <div className="cards">
         <div>

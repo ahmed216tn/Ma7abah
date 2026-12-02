@@ -6,6 +6,7 @@ export type ViewId =
   | 'w'
   | 'q'
   | 'p'
+  | 'pt'
   | 't'
   | 'j'
   | 'd'
@@ -253,6 +254,44 @@ export interface KnowledgePdfEntry {
   createdAt: string;
 }
 
+export interface SiraStudioEvent {
+  id: string;
+  docId: string;
+  docTitle: string;
+  docAuthor: string;
+  title: string;
+  stage: string;
+  yearLabel: string;
+  place: string;
+  summary: string;
+  lifeLesson: string;
+  people: string[];
+  quranRef: string;
+  arabicQuote: string;
+  pageFrom: number;
+  pageTo: number;
+  reflected?: boolean;
+  createdAt: string;
+}
+
+export interface SiraStudioQuizItem {
+  id: string;
+  docId: string;
+  docTitle: string;
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+  pageNumber: number;
+  mastered?: boolean;
+  lastWrong?: boolean;
+}
+
+export interface SiraStudioState {
+  events: SiraStudioEvent[];
+  quiz: SiraStudioQuizItem[];
+}
+
 export interface ModulesState {
   tafsirMarks: Record<string, boolean>;
   tajwidState: TajwidState;
@@ -262,6 +301,7 @@ export interface ModulesState {
   siraNotes: Record<string, string>;
   sahabaNotes: Record<string, string>;
   knowledgeEntries: KnowledgePdfEntry[];
+  siraStudio?: SiraStudioState;
   adhkarState: AdhkarState;
 }
 
